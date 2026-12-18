@@ -20,34 +20,65 @@ const state = {
 
 /* ---------------- storage ---------------- */
 
+// null means a new shop. undefined means reading the ledger failed.
+let lastSaved;
+
+function storageError(message) {
+  $('#toast').hidden = true;
+  $('#storage-error').textContent = message;
+  $('#storage-error').hidden = false;
+}
+
+// Check records as well as containers before rendering, including dates
+// used by todayTotals. A valid JSON document may still be an unreadable bill.
+function validLedger(data) {
+  const record = row => row && typeof row.id === 'string' && /^[a-z0-9]+$/i.test(row.id);
+  const named = row => row && typeof row.name === 'string';
+  const dated = row => record(row) && Number.isFinite(row.ts) && Number.isFinite(new Date(row.ts).getTime());
+  return data && [data.items, data.customers, data.bills, data.payments].every(Array.isArray)
+    && data.items.every(i => record(i) && named(i) && Number.isFinite(i.price) && Number.isFinite(i.stock))
+    && data.customers.every(c => record(c) && named(c) && Number.isFinite(c.balance))
+    && data.bills.every(b => dated(b) && Number.isFinite(b.total) && Array.isArray(b.lines)
+      && b.lines.every(l => named(l) && Number.isFinite(l.qty) && Number.isFinite(l.price)))
+    && data.payments.every(p => dated(p) && Number.isFinite(p.amount));
+}
+
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return;
+    if (raw === null) { lastSaved = null; return; }
     const data = JSON.parse(raw);
-    state.items = data.items || [];
-    state.customers = data.customers || [];
-    state.bills = data.bills || [];
-    state.payments = data.payments || [];
+    if (!validLedger(data)) throw new Error('Invalid ledger');
+    state.items = data.items;
+    state.customers = data.customers;
+    state.bills = data.bills;
+    state.payments = data.payments;
     state.settings = Object.assign({ shopName: '', aiKey: '' }, data.settings || {});
+    lastSaved = raw;
   } catch (err) {
-    console.warn('Could not read saved data', err);
+    storageError('Could not read the saved ledger. Changes are blocked to protect your records.');
   }
 }
 
-function save() {
+// Only update the on-screen ledger once the complete change has been saved.
+function save(changes) {
+  if (lastSaved === undefined) return false;
   try {
-    localStorage.setItem(KEY, JSON.stringify({
-      items: state.items,
-      customers: state.customers,
-      bills: state.bills,
-      payments: state.payments,
-      settings: state.settings
-    }));
+    const { items, customers, bills, payments, settings } = state;
+    const raw = JSON.stringify({ items, customers, bills, payments, settings, ...changes });
+    if (localStorage.getItem(KEY) !== lastSaved) {
+      storageError('Not saved. The ledger changed in another tab. Note your edits. Reload before trying again.');
+      return false;
+    }
+    localStorage.setItem(KEY, raw);
+    lastSaved = raw;
   } catch (err) {
-    console.warn('Could not save', err);
-    toast('Storage full, could not save');
+    storageError('Not saved. Check browser storage and try again. Keep this tab open.');
+    return false;
   }
+  Object.assign(state, changes);
+  $('#storage-error').hidden = true;
+  return true;
 }
 
 /* ---------------- helpers ---------------- */
@@ -263,7 +294,7 @@ function todayView() {
       <input id="aiKeyInput" type="password" placeholder="Gemini API key (optional)" value="${esc(state.settings.aiKey)}" />
     </div>
     <button data-act="save-settings" class="primary wide">Save settings</button>
-    <p class="muted small">The key stays in this browser only and is never part of the app. Leave it empty to use everything except the AI box.</p>
+    <p class="muted small">Optional. This browser stores the key. Ask AI sends the key and order text to Google. Leave it empty on the shared demo.</p>
   </section>`;
 }
 
@@ -295,10 +326,12 @@ function quickAdd() {
     input.value = '';
     return;
   }
-  const price = Number(prompt('New item "' + text + '". Price per unit?', '0'));
-  const item = { id: uid(), name: text, price: num(price), stock: 0, unit: 'pc' };
-  state.items.push(item);
-  save();
+  const answer = prompt('New item "' + text + '". Price per unit?', '0');
+  if (answer === null) return;
+  const price = Number(answer);
+  if (!answer.trim() || !Number.isFinite(price) || price < 0) { toast('Enter a valid price'); return; }
+  const item = { id: uid(), name: text, price, stock: 0, unit: 'pc' };
+  if (!save({ items: [...state.items, item] })) return;
   addToCart(item, 1);
   input.value = '';
 }
@@ -315,19 +348,18 @@ function saveBill() {
     total: total,
     paid: state.payMode === 'paid'
   };
-  bill.lines.forEach((l) => {
-    const it = state.items.find((i) => i.id === l.itemId);
-    if (it) it.stock = Math.max(0, +(num(it.stock) - num(l.qty)).toFixed(2));
+  const sold = new Map(bill.lines.map(line => [line.itemId, num(line.qty)]));
+  const items = state.items.map(item => {
+    if (!sold.has(item.id)) return item;
+    return { ...item, stock: Math.max(0, +(num(item.stock) - sold.get(item.id)).toFixed(2)) };
   });
-  if (!bill.paid && bill.customerId) {
-    const c = state.customers.find((x) => x.id === bill.customerId);
-    if (c) c.balance = +(num(c.balance) + total).toFixed(2);
-  }
-  state.bills.unshift(bill);
+  const customers = bill.paid ? state.customers : state.customers.map(c =>
+    c.id === bill.customerId ? { ...c, balance: +(num(c.balance) + total).toFixed(2) } : c
+  );
+  if (!save({ items, customers, bills: [bill, ...state.bills] })) return;
   state.cart = [];
   state.payMode = 'paid';
   state.customerId = '';
-  save();
   render();
   toast('Bill saved - ' + inr(total));
 }
@@ -392,24 +424,27 @@ async function handleAi() {
   toast('Reading the order...');
   try {
     const lines = await aiParse(text);
+    const items = state.items.slice();
+    const cart = state.cart.map(line => ({ ...line }));
     let added = 0;
     lines.forEach((l) => {
       const name = String((l && l.name) || '').trim();
       if (!name) return;
       const qty = num(l.qty) > 0 ? num(l.qty) : 1;
       const lower = name.toLowerCase();
-      let item = state.items.find((i) => i.name.toLowerCase() === lower)
-        || state.items.find((i) => i.name.toLowerCase().includes(lower) || lower.includes(i.name.toLowerCase()));
+      let item = items.find((i) => i.name.toLowerCase() === lower)
+        || items.find((i) => i.name.toLowerCase().includes(lower) || lower.includes(i.name.toLowerCase()));
       if (!item) {
         item = { id: uid(), name: name, price: 0, stock: 0, unit: 'pc' };
-        state.items.push(item);
+        items.push(item);
       }
-      const line = state.cart.find((c) => c.itemId === item.id);
+      const line = cart.find((c) => c.itemId === item.id);
       if (line) line.qty = num(line.qty) + qty;
-      else state.cart.push({ itemId: item.id, name: item.name, price: num(item.price), qty: qty, unit: item.unit || 'pc' });
+      else cart.push({ itemId: item.id, name: item.name, price: num(item.price), qty: qty, unit: item.unit || 'pc' });
       added += 1;
     });
-    save();
+    if (!save({ items })) return;
+    state.cart = cart;
     input.value = '';
     render();
     toast(added ? 'Added ' + added + ' items' : 'Could not find items in that');
@@ -459,14 +494,14 @@ document.addEventListener('click', async (event) => {
   if (act === 'add-new-item') {
     const name = ($('#itemName').value || '').trim();
     if (!name) { toast('Give the item a name'); return; }
-    state.items.push({
+    const item = {
       id: uid(),
       name: name,
       price: num($('#itemPrice').value),
       stock: num($('#itemStock').value),
       unit: ($('#itemUnit').value || 'pc').trim() || 'pc'
-    });
-    save();
+    };
+    if (!save({ items: [...state.items, item] })) return;
     render();
     toast('Added ' + name);
     return;
@@ -474,8 +509,8 @@ document.addEventListener('click', async (event) => {
   if (act === 'stock') {
     const item = state.items.find((i) => i.id === btn.dataset.id);
     if (!item) return;
-    item.stock = Math.max(0, +(num(item.stock) + Number(btn.dataset.d)).toFixed(2));
-    save();
+    const stock = Math.max(0, +(num(item.stock) + Number(btn.dataset.d)).toFixed(2));
+    if (!save({ items: state.items.map(i => i === item ? { ...i, stock } : i) })) return;
     render();
     return;
   }
@@ -483,17 +518,16 @@ document.addEventListener('click', async (event) => {
     const id = btn.dataset.id;
     const item = state.items.find((i) => i.id === id);
     if (!item || !confirm('Remove ' + item.name + ' from the catalogue?')) return;
-    state.items = state.items.filter((i) => i.id !== id);
+    if (!save({ items: state.items.filter((i) => i.id !== id) })) return;
     state.cart = state.cart.filter((l) => l.itemId !== id);
-    save();
     render();
     return;
   }
   if (act === 'add-customer') {
     const name = ($('#custName').value || '').trim();
     if (!name) { toast('Give the customer a name'); return; }
-    state.customers.push({ id: uid(), name: name, phone: ($('#custPhone').value || '').trim(), balance: 0 });
-    save();
+    const customer = { id: uid(), name, phone: ($('#custPhone').value || '').trim(), balance: 0 };
+    if (!save({ customers: [...state.customers, customer] })) return;
     render();
     toast('Added ' + name);
     return;
@@ -505,18 +539,19 @@ document.addEventListener('click', async (event) => {
     if (answer === null) return;
     const amount = Math.min(num(answer), num(c.balance));
     if (!(amount > 0)) { toast('Nothing recorded'); return; }
-    c.balance = +(num(c.balance) - amount).toFixed(2);
-    state.payments.unshift({ id: uid(), customerId: c.id, amount: amount, ts: Date.now() });
-    save();
+    const balance = +(num(c.balance) - amount).toFixed(2);
+    const payment = { id: uid(), customerId: c.id, amount, ts: Date.now() };
+    const customers = state.customers.map(x => x === c ? { ...x, balance } : x);
+    if (!save({ customers, payments: [payment, ...state.payments] })) return;
     render();
     toast('Recorded ' + inr(amount) + ' from ' + c.name);
     return;
   }
   if (act === 'share') { shareBill(btn.dataset.id); return; }
   if (act === 'save-settings') {
-    state.settings.shopName = ($('#shopNameInput').value || '').trim();
-    state.settings.aiKey = ($('#aiKeyInput').value || '').trim();
-    save();
+    const shopName = ($('#shopNameInput').value || '').trim();
+    const aiKey = ($('#aiKeyInput').value || '').trim();
+    if (!save({ settings: { shopName, aiKey } })) return;
     render();
     toast('Settings saved');
   }

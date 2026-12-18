@@ -2,6 +2,10 @@
 
 Offline billing and udhaar (credit) notebook for small shops.
 
+[Try the browser demo](https://ankushsingh21123-blip.github.io/dukaan-diary/) with
+sample records. For a real shop, use a dedicated origin. The demo shares its
+browser storage origin with other projects on the same GitHub Pages host.
+
 A kirana or general store owner can ring up a sale, take payment, keep a running
 khata of who owes what, and see the day's numbers - on a phone, without internet,
 without creating an account, and without paying for anything.
@@ -48,6 +52,36 @@ python3 -m http.server 8080
 ```
 
 Then open http://localhost:8080. Service workers need `localhost` or HTTPS.
+
+## Try a sale offline
+
+1. Load the shop once online, then switch off the network and reopen the page.
+2. In **Items**, add Tea at ₹25.50 with five units in stock. In **Khata**, add a sample customer.
+3. In **Bill**, add two units of Tea, select the customer, choose **Udhaar** and save.
+4. In **Khata**, tap **Paid** and enter ₹20.50. Three units should remain in stock
+   and the customer should owe ₹30.50. **Today** shows ₹51 in sales and ₹20.50 collected.
+
+If storage runs out, keep the tab open. The bill stays in the cart and the
+ledger does not change. Free space without clearing site data, then retry.
+If another tab has already saved changes, copy your pending edits elsewhere
+before reloading. Use one tab at a time. The stale-data check cannot lock
+two simultaneous writers.
+
+## Browser regression test
+
+The optional test needs Python, Playwright and Google Chrome. Run it from the
+repository root in a Python virtual environment.
+
+```sh
+python -m pip install playwright
+python tests/offline.py
+```
+
+The test serves a temporary copy on loopback and uses fresh browser contexts
+at 390px and 1280px. It exercises the example above offline, simulates failed
+bill and payment writes, retries both, and checks that a stale tab cannot
+overwrite a newer payment. It also checks that an unreadable ledger stays
+untouched and a neighbouring app's cache survives service worker activation.
 
 ## How the data fits together
 

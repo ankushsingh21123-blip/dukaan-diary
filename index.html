@@ -19,16 +19,19 @@
   <button id="installBtn" class="ghost small" hidden>Install</button>
 </header>
 
+<div class="navigation">
 <nav class="tabs" id="tabs">
   <button class="tab active" data-screen="bill">Bill</button>
   <button class="tab" data-screen="items">Items</button>
   <button class="tab" data-screen="khata">Khata</button>
   <button class="tab" data-screen="today">Today</button>
 </nav>
+<div id="storage-error" role="alert" hidden></div>
+</div>
 
 <main id="app"></main>
 
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
 <script src="app.js"></script>
 </body>
 </html>

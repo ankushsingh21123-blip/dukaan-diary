@@ -47,14 +47,24 @@ body { padding-bottom: 2rem; }
   opacity: 0.85;
 }
 
+.navigation {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+#storage-error {
+  padding: 10px 16px;
+  color: var(--danger);
+  background: #fdf0ef;
+  border-bottom: 1px solid #f6d5d2;
+}
+
 .tabs {
   display: flex;
   gap: 4px;
   padding: 8px 12px;
   background: var(--brand);
-  position: sticky;
-  top: 0;
-  z-index: 5;
 }
 
 .tab {
